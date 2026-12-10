@@ -8,6 +8,7 @@ from flask import Flask, jsonify, render_template_string, request
 from siam_codex_engine import (
     CLIENT_VERSION,
     CLIENT_VERSION_CODE,
+    DEFAULT_BIO,
     LOGIN_HOST,
     OUTPUT_FOLDER,
     RELEASE_VERSION,
@@ -70,9 +71,17 @@ HTML_TEMPLATE = """<!doctype html>
   }
   h3 { margin: 0 0 12px; font-size: 15px; color: var(--gld); }
   label { display: block; font-size: 12px; color: var(--mut); margin-bottom: 5px; }
-  input, select, button {
+  input, select, textarea, button {
     width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line);
     background: #080d18; color: var(--txt); font-size: 14px; margin-bottom: 12px;
+    font-family: inherit;
+  }
+  textarea { min-height: 68px; resize: vertical; }
+  .chk-row {
+    display: flex; align-items: center; gap: 8px; margin-bottom: 12px; font-size: 13px; color: var(--txt);
+  }
+  .chk-row input[type="checkbox"] {
+    width: auto; margin: 0; transform: scale(1.15);
   }
   button {
     cursor: pointer; font-weight: 800; border: none;
@@ -93,6 +102,7 @@ HTML_TEMPLATE = """<!doctype html>
     font-weight: 700; margin-left: 6px; background: #143327; color: var(--grn);
   }
   .tag.rare { background: #3a2d0b; color: var(--gld); }
+  .tag.off { background: #2d141c; color: var(--red); }
 </style>
 </head>
 <body>
@@ -107,7 +117,7 @@ HTML_TEMPLATE = """<!doctype html>
 
   <div class="grid">
     <div class="card">
-      <h3>توليد حسابات جديدة (MajorRegister + MajorLogin)</h3>
+      <h3>توليد حسابات جديدة (MajorRegister + MajorLogin + Bio/Banner)</h3>
       <label>السيرفر (Region)</label>
       <select id="region">
         <option value="BD">BD</option>
@@ -116,6 +126,14 @@ HTML_TEMPLATE = """<!doctype html>
 
       <label>بادئة الاسم (اختياري - يولّد اسم مزخرف تلقائياً)</label>
       <input id="prefix" type="text" placeholder="مثال: SIAM أو اتركه فارغاً" />
+
+      <label>البايو (اختياري - يدعم عدة أسطر)</label>
+      <textarea id="bio" placeholder="اكتب البايو هنا...">{{ default_bio }}</textarea>
+
+      <label class="chk-row">
+        <input id="setBanner" type="checkbox" checked />
+        <span>تطبيق البانر / الصورة وتهيئة الشخصية تلقائياً</span>
+      </label>
 
       <label>العدد المطلوب (1 - 25)</label>
       <input id="count" type="number" min="1" max="25" value="1" />
@@ -165,6 +183,8 @@ async function startGen() {
   const payload = {
     region: document.getElementById("region").value,
     prefix: document.getElementById("prefix").value,
+    bio: document.getElementById("bio").value,
+    set_banner: document.getElementById("setBanner").checked,
     count: Number(document.getElementById("count").value || 1)
   };
   const r = await fetch(`/api/generate/start?key=${encodeURIComponent(KEY)}`, {
@@ -199,6 +219,8 @@ async function loadRecent() {
       <strong>${a.nickname}</strong>
       <span class="tag">${a.server}</span>
       ${a.activated ? `<span class="tag">ACTIVATED</span>` : ""}
+      ${a.bio_updated ? `<span class="tag">BIO OK</span>` : `<span class="tag off">BIO NO</span>`}
+      ${a.banner_updated ? `<span class="tag">BANNER OK</span>` : `<span class="tag off">BANNER NO</span>`}
       ${a.is_rare ? `<span class="tag rare">RARE</span>` : ""}
       <div style="margin-top:6px;direction:ltr;text-align:left;font-family:monospace;">
         GameUID: ${a.game_uid} | Combo: ${a.login_uid}:${a.password}
@@ -249,6 +271,7 @@ def admin_panel():
         ver_code=CLIENT_VERSION_CODE,
         login_host=LOGIN_HOST,
         out_dir=OUTPUT_FOLDER,
+        default_bio=DEFAULT_BIO,
         admin_key_json=repr(ADMIN_KEY),
     )
 
@@ -284,7 +307,9 @@ def api_generate_single():
     body = request.get_json(silent=True) or {}
     region = body.get("region", "BD")
     prefix = body.get("prefix", "")
-    acc = create_one_account(custom_name=prefix, region=region)
+    bio = body.get("bio", DEFAULT_BIO)
+    set_banner = bool(body.get("set_banner", True))
+    acc = create_one_account(custom_name=prefix, region=region, bio_text=bio, set_banner=set_banner)
     if not acc:
         return jsonify({"ok": False, "error": "generation_timeout"}), 504
     _record_recent(acc)
@@ -298,6 +323,8 @@ def api_generate_start():
     body = request.get_json(silent=True) or {}
     region = "IND" if str(body.get("region", "BD")).strip().upper() == "IND" else "BD"
     prefix = str(body.get("prefix", "") or "")
+    bio = str(body.get("bio", DEFAULT_BIO) if body.get("bio") is not None else "")
+    set_banner = bool(body.get("set_banner", True))
     count = max(1, min(int(body.get("count", 1) or 1), 25))
     workers = max(1, min(int(body.get("max_workers", 15) or 15), 50))
 
@@ -307,6 +334,8 @@ def api_generate_start():
         "status": "running",
         "region": region,
         "prefix": prefix,
+        "bio": bio,
+        "set_banner": set_banner,
         "target_count": count,
         "created_count": 0,
         "last_step": "queued",
@@ -338,6 +367,8 @@ def api_generate_start():
                 count=count,
                 custom_name=prefix,
                 region=region,
+                bio_text=bio,
+                set_banner=set_banner,
                 max_workers=workers,
                 on_account=_on_account,
                 on_progress=_on_progress,
